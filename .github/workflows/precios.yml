@@ -1,0 +1,28 @@
+name: Precios Dia
+on:
+  schedule:
+    - cron: "0 5 * * *"   # cada día a las 05:00 UTC
+  workflow_dispatch:       # y a mano desde la pestaña Actions
+permissions:
+  contents: write
+jobs:
+  precios:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node scripts/dia.mjs
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug
+          path: debug
+          if-no-files-found: ignore
+      - run: |
+          git config user.name "precios-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add prices/dia.json
+          git commit -m "Precios de Dia $(date -u +%F)" || exit 0
+          git push
