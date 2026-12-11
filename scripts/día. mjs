@@ -1,0 +1,78 @@
+// Lee precios de dia.es y guarda prices/dia.json. Pensado para GitHub Actions (Node 20).
+// AVISO: el formato de la web de Dia no está verificado. Si falla, el flujo guarda la
+// página en "debug" para poder ajustar el lector. Revisa las condiciones de uso de Dia.
+import { writeFileSync, readFileSync, mkdirSync } from "node:fs";
+
+const BUSQUEDA = "https://www.dia.es/search?q=";
+const norm = (s) => String(s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+const EXCLUIR = /frit|chips|congel|ensalad|crema|salsa|pure|sopa|snack|tortilla|empanad|rebozad|croqueta|precocin|bebida|vegetal|sin lactosa|ahumad|zumo|mermelada/;
+const num = (s) => parseFloat(String(s).replace(",", "."));
+const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// clave: [búsqueda, patrón del nombre, kg/L del ingrediente (o "pack"), tipo de referencia]
+const M = {
+  avena: ["copos avena", /copos de avena/, 0.5], yogur: ["yogur natural", /yogur natural/, 1],
+  fruta: ["platanos", /platano|banana/, 1], tomate: ["tomate pera", /tomate pera|tomate rama|^tomate$/, 1],
+  pan: ["pan integral", /pan.*integral|integral.*pan/, "pack"], pollo: ["pechuga pollo", /pechuga.*pollo|pollo.*pechuga/, 1],
+  arroz: ["arroz integral", /arroz.*integral/, 1], brocoli: ["brocoli", /brocoli/, 0.5],
+  salmon: ["salmon fresco", /salmon/, 0.4], patata: ["patatas", /^patata/, 2],
+  garbanzos: ["garbanzos cocidos", /garbanzos.*cocid/, "pack"], espinacas: ["espinacas", /espinaca/, 0.3],
+  aceite: ["aceite oliva virgen extra", /aceite.*oliva.*virgen extra/, 1], lentejas: ["lentejas", /lenteja/, 1],
+  pasta: ["pasta integral", /(espagueti|macarron|penne|fusilli|pasta).*integral/, 0.5],
+  atun: ["atun natural", /atun.*natural/, "pack"], queso: ["queso batido", /queso.*batido|queso fresco/, 0.5],
+  calabacin: ["calabacin", /calabacin/, 1], cebolla: ["cebolla", /^cebolla/, 1], pimiento: ["pimiento rojo", /pimiento.*rojo/, 0.5],
+  merluza: ["merluza", /merluza/, 0.4], leche: ["leche semidesnatada", /leche.*semi/, 1], manzana: ["manzana", /manzana/, 1],
+  nueces: ["nueces", /nueces/, 0.2], zanahoria: ["zanahoria", /zanahoria/, 1], pavo: ["pechuga pavo", /pechuga.*pavo|pavo.*pechuga/, 1],
+  limon: ["limon", /limon/, 1],
+};
+
+// Busca enlaces de producto (/p/CODIGO) y lee el nombre y los precios que hay junto a cada uno
+export function extraer(html) {
+  const limpio = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, "");
+  const enlaces = [...limpio.matchAll(/<a[^>]+href="([^"]*\/p\/[A-Za-z0-9]+)"[^>]*>/g)];
+  return enlaces.map((a, n) => {
+    const fin = enlaces[n + 1] ? enlaces[n + 1].index : a.index + 3000;
+    const trozo = limpio.slice(a.index, fin);
+    const txt = trozo.replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ");
+    const titulo = /(?:title|aria-label)="([^"]+)"/.exec(trozo);
+    const pu = /(\d+[.,]\d{1,3})\s*€\s*\/\s*(kg|l)\b/i.exec(txt);
+    const p = /(\d+[.,]\d{2})\s*€/.exec(txt);
+    return { nombre: titulo ? titulo[1] : txt.slice(0, 150), envase: p ? num(p[1]) : null, ref: pu ? num(pu[1]) : null, fmt: pu ? pu[2].toLowerCase() : null };
+  });
+}
+
+export function mejor(prods, re, qty) {
+  let m = null;
+  for (const p of prods) {
+    const n = norm(p.nombre);
+    if (!re.test(n) || EXCLUIR.test(n)) continue;
+    const val = qty === "pack" ? p.envase : p.ref !== null ? p.ref * qty : null;
+    if (val && isFinite(val) && (!m || val < m.price)) m = { price: +val.toFixed(2), name: p.nombre.trim() };
+  }
+  return m;
+}
+
+async function main() {
+  const res = {};
+  let guardado = false;
+  mkdirSync("debug", { recursive: true });
+  for (const [clave, [q, re, qty]] of Object.entries(M)) {
+    try {
+      const html = process.env.DIA_MOCK
+        ? readFileSync(process.env.DIA_MOCK, "utf8")
+        : await (await fetch(BUSQUEDA + encodeURIComponent(q), { headers: { "user-agent": "Mozilla/5.0 (compatible; PlatoYCesta/1.0)", "accept-language": "es-ES" } })).text();
+      const prods = extraer(html);
+      const m = mejor(prods, re, qty);
+      console.log(clave.padEnd(10), prods.length, "productos ->", m ? `${m.price} € (${m.name})` : "sin coincidencia");
+      if (m) res[clave] = m;
+      else if (!guardado) { writeFileSync(`debug/${clave}.html`, html); guardado = true; }
+    } catch (e) { console.log(clave, "error:", e.message); }
+    if (!process.env.DIA_MOCK) await dormir(1500);
+  }
+  const total = Object.keys(res).length;
+  console.log(`${total} de ${Object.keys(M).length} ingredientes con precio`);
+  if (total < 5) { console.error("Muy pocos resultados: no se publica. Revisa la carpeta debug."); process.exit(1); }
+  mkdirSync("prices", { recursive: true });
+  writeFileSync("prices/dia.json", JSON.stringify({ updated: Date.now(), prices: res }, null, 1));
+}
+if (process.argv[1] && process.argv[1].endsWith("dia.mjs")) main();
